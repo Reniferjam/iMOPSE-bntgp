@@ -1,7 +1,7 @@
 #include "CBNTGPFactory.h"
 
-#include "../../../../../method/methods/MO/BNTGP/MSRCPSP/CBNTGPMSRCPSP.h"
-#include "../../../../../method/methods/MO/BNTGP/CVRPTW/CBNTGPCVRPTW.h"
+#include "../../../../../method/methods/MO/BNTGP/CBNTGPMSRCPSP.h"
+#include "../../../../../method/methods/MO/BNTGP/CBNTGPCVRPTW.h"
 
 #include <stdexcept>
 
