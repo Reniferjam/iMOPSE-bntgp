@@ -185,34 +185,16 @@ TEST_CASE("decoder: soft depth penalty only shifts the search values", "[decoder
     CHECK(shallow.searchCost == shallow.cost);
 }
 
-TEST_CASE("decoder: CURRENT_TIME and WAITING_TIME are always 0 (as in the Rust reference)", "[decoder][regression]")
-{
-    auto problem = std::unique_ptr<CCVRPTW>(CCVRPTWFactory::CreateCVRPTW(instancePath("C101.txt").c_str()));
-    BNTGPCVRPTWDecoder decoder(*problem, plainParameters());
-
-    const BNTGPEvaluation zero = decoder.decodeAndEvaluate(constantTree(0.0));
-
-    for (const cv::FeatureId id : { cv::FeatureId::CURRENT_TIME, cv::FeatureId::WAITING_TIME })
-    {
-        const BNTGPEvaluation e = decoder.decodeAndEvaluate(singleFeatureTree(id));
-        CHECK(e.makespan == zero.makespan);
-        CHECK(e.cost == zero.cost);
-    }
-}
-
-TEST_CASE("decoder: TRAVEL_TIME and DELAY rank customers like DISTANCE (duplicates)", "[decoder][regression]")
+TEST_CASE("decoder: TRAVEL_TIME ranks customers like DISTANCE (duplicate)", "[decoder][regression]")
 {
     auto problem = std::unique_ptr<CCVRPTW>(CCVRPTWFactory::CreateCVRPTW(instancePath("C101.txt").c_str()));
     BNTGPCVRPTWDecoder decoder(*problem, plainParameters());
 
     const BNTGPEvaluation distance = decoder.decodeAndEvaluate(singleFeatureTree(cv::FeatureId::DISTANCE));
 
-    for (const cv::FeatureId id : { cv::FeatureId::TRAVEL_TIME, cv::FeatureId::DELAY })
-    {
-        const BNTGPEvaluation e = decoder.decodeAndEvaluate(singleFeatureTree(id));
-        CHECK(e.makespan == distance.makespan);
-        CHECK(e.cost == distance.cost);
-    }
+    const BNTGPEvaluation travel = decoder.decodeAndEvaluate(singleFeatureTree(cv::FeatureId::TRAVEL_TIME));
+    CHECK(travel.makespan == distance.makespan);
+    CHECK(travel.cost == distance.cost);
 
     const BNTGPEvaluation zero = decoder.decodeAndEvaluate(constantTree(0.0));
     CHECK(zero.makespan != distance.makespan);
@@ -269,4 +251,75 @@ TEST_CASE("decoder: random trees give sane, repeatable results on every instance
             REQUIRE(first.cost == second.cost);
         }
     }
+}
+
+TEST_CASE("decoder: DELAY sees real lateness", "[decoder][time]")
+{
+    // Tree: DELAY - DEMAND, so a customer always beats the depot and the lowest score wins.
+    gp::GPTree tree;
+    tree.setRoot(binary(tree, gp::BinaryOp::SUB,
+        feature(tree, cv::FeatureId::DELAY), feature(tree, cv::FeatureId::DEMAND)));
+
+    auto problem = loadInstance("bntgp_test_delay", 25, 200, {
+        { 0, 0, 0, 0, 1000, 0 },
+        { 10, 0, 10, 0, 5, 0 },
+        { 0, 20, 10, 0, 1000, 0 },
+        { 0, 30, 10, 0, 1000, 0 },
+    });
+
+    // Customer 1 is already late from the start, so 2 and 3 go first and the depot is preferred
+    // over the late customer: routes 0-2-3-0 and 0-1-0.
+    const BNTGPEvaluation e = BNTGPCVRPTWDecoder(*problem, plainParameters()).decodeAndEvaluate(tree);
+    CHECK_THAT(e.makespan, WithinAbs(60.0 + 20.0, 1e-3));
+    CHECK_THAT(e.cost, WithinAbs(5.0, 1e-3));
+}
+
+namespace
+{
+    // Score = DEMAND * (10 * CURRENT_TIME - 1): customers win while the vehicle time is below 100,
+    // afterwards the depot (score 0) wins and the route is closed.
+    gp::GPTree timeThresholdTree()
+    {
+        gp::GPTree tree;
+        const auto time = binary(tree, gp::BinaryOp::MUL,
+            feature(tree, cv::FeatureId::CURRENT_TIME), constant(tree, 10.0));
+        const auto shifted = binary(tree, gp::BinaryOp::SUB, time, constant(tree, 1.0));
+        tree.setRoot(binary(tree, gp::BinaryOp::MUL, feature(tree, cv::FeatureId::DEMAND), shifted));
+        return tree;
+    }
+}
+
+TEST_CASE("decoder: CURRENT_TIME includes waiting for the window and service", "[decoder][time]")
+{
+    // Customer 1 opens at 60 (arrival 30), customer 2 takes 35 to serve: the time is 60 + 10 + 35 = 105 > 100,
+    // so the route is closed; a clock without waiting would read 75 and continue to customer 3.
+    auto problem = loadInstance("bntgp_test_wait", 25, 200, {
+        { 0, 0, 0, 0, 1000, 0 },
+        { 30, 0, 10, 60, 1000, 0 },
+        { 40, 0, 10, 0, 1000, 35 },
+        { 50, 0, 10, 0, 1000, 0 },
+    });
+
+    const BNTGPEvaluation e =
+        BNTGPCVRPTWDecoder(*problem, plainParameters()).decodeAndEvaluate(timeThresholdTree());
+    CHECK_THAT(e.makespan, WithinAbs((30.0 + 10.0 + 40.0) + (50.0 + 50.0), 1e-3));
+    CHECK_THAT(e.cost, WithinAbs(0.0, 1e-3));
+}
+
+TEST_CASE("decoder: time restarts at zero for every route", "[decoder][time]")
+{
+    // Customer 1 takes the time to 110, so the first route is closed; the second route must start at time 0
+    // (a clock that keeps running would give one customer per route: 0-2-0, 0-3-0, 0-4-0).
+    auto problem = loadInstance("bntgp_test_reset", 25, 200, {
+        { 0, 0, 0, 0, 1000, 0 },
+        { 30, 0, 10, 0, 1000, 80 },
+        { 0, 20, 10, 0, 1000, 0 },
+        { 0, 30, 10, 0, 1000, 0 },
+        { 0, 40, 10, 0, 1000, 0 },
+    });
+
+    const BNTGPEvaluation e =
+        BNTGPCVRPTWDecoder(*problem, plainParameters()).decodeAndEvaluate(timeThresholdTree());
+    CHECK_THAT(e.makespan, WithinAbs((30.0 + 30.0) + (20.0 + 10.0 + 10.0 + 40.0), 1e-3));
+    CHECK_THAT(e.cost, WithinAbs(0.0, 1e-3));
 }

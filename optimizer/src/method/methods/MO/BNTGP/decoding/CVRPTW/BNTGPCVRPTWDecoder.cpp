@@ -82,6 +82,15 @@ namespace bntgp_cvrptw::decoding::cvrptw
                 s.reference[p] = referenceDistances_[p][i] * distanceConst_;
         }
 
+        nodeTimes_.resize(nodeCount_);
+        for (std::size_t i = 0; i < nodeCount_; ++i)
+        {
+            nodeTimes_[i].ready   = static_cast<double>(cities[i].m_ReadyTime);
+            nodeTimes_[i].due     = static_cast<double>(cities[i].m_DueTime);
+            nodeTimes_[i].service = static_cast<double>(cities[i].m_ServiceTime);
+        }
+        depotReady_ = nodeTimes_[depotIndex].ready;
+
         minDistance_ = problem_.GetMinObjectiveValue(0);
         maxDistance_ = problem_.GetMaxObjectiveValue(0);
         minDelay_    = problem_.GetMinObjectiveValue(1);
@@ -108,10 +117,8 @@ namespace bntgp_cvrptw::decoding::cvrptw
         int remainingVehicles = maxVehicles_;
         std::size_t current = depot;
 
-        // Time features are intentionally constant 0, as in the Rust reference.
-        constexpr double stateTime = 0.0;
-        constexpr double nextReady = 0.0;
-        constexpr double nextDue = 0.0;
+        // Vehicle time: restarts at every route, waits for a window to open, then adds the service time.
+        double stateTime = depotReady_;
 
         // One tree scores ~n^2/2 candidates per build: flatten it once.
         const ::bntgp_cvrptw::features::CompiledTree compiled(tree);
@@ -137,6 +144,8 @@ namespace bntgp_cvrptw::decoding::cvrptw
 
                 const double distance = static_cast<double>(tpl_.GetDistance(current, c));
                 const double arrival = stateTime + distance;   // velocity = 1
+                const double nextReady = nodeTimes_[c].ready;
+                const double nextDue = nodeTimes_[c].due;
 
                 const StaticCandidateFeatures& s = staticFeatures_[c];
                 f[FeatureId::DEMAND]              = s.demand;
@@ -181,10 +190,17 @@ namespace bntgp_cvrptw::decoding::cvrptw
             {
                 remainingCapacity -= cities[chosen].m_Demand;
                 route.push_back(best);
+
+                const double arrivalAtChosen =
+                    stateTime + static_cast<double>(tpl_.GetDistance(current, chosen));
+                stateTime = std::max(arrivalAtChosen, nodeTimes_[chosen].ready) + nodeTimes_[chosen].service;
+
                 current = chosen;
 
                 if (chosen == depot)
                 {
+                    stateTime = depotReady_;
+
                     routes.push_back(route);
                     remainingCapacity = capacity_;
                     --remainingCustomers;
@@ -212,6 +228,7 @@ namespace bntgp_cvrptw::decoding::cvrptw
                 route.clear();
                 remainingCapacity = capacity_;
                 --remainingVehicles;
+                stateTime = depotReady_;
             }
         }
 

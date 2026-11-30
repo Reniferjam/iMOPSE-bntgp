@@ -60,6 +60,15 @@ namespace bntgp_cvrptw::decoding::cvrptw
         };
         std::vector<StaticCandidateFeatures> staticFeatures_{};
 
+        struct NodeTimes final
+        {
+            double ready{ 0.0 };
+            double due{ 0.0 };
+            double service{ 0.0 };
+        };
+        std::vector<NodeTimes> nodeTimes_{};   // time window and service time per node
+        double depotReady_{ 0.0 };
+
         // objective ranges used for normalization
         double minDistance_{ 0.0 };
         double maxDistance_{ 1.0 };
